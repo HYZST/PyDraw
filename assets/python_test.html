@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="zh-cn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Python Runtime Test</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { background: #0d1117; color: #c9d1d9; font: 13px 'Consolas', monospace; display: flex; flex-direction: column; height: 100vh; }
+#editor { flex: 1; min-height: 0; display: flex; }
+#code { flex: 1; background: #161b22; color: #e6edf3; border: 1px solid #30363d; padding: 10px; font: 13px 'Consolas', monospace; resize: none; outline: none; }
+#output { flex: 1; background: #0d1117; overflow-y: auto; padding: 10px; border: 1px solid #30363d; }
+#output img { max-width: 100%; margin-bottom: 10px; }
+#toolbar { padding: 8px 12px; background: #161b22; border-bottom: 1px solid #30363d; display: flex; gap: 8px; align-items: center; }
+button { padding: 6px 14px; background: #238636; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; }
+button:hover { background: #2ea043; }
+button:disabled { opacity: 0.5; cursor: default; }
+select { padding: 4px 8px; background: #21262d; color: #c9d1d9; border: 1px solid #30363d; border-radius: 4px; }
+#status { color: #8b949e; font-size: 12px; margin-left: 12px; }
+.error { color: #f85149; padding: 8px; background: rgba(248,81,73,0.1); border-left: 3px solid #f85149; margin-bottom: 8px; }
+.info { color: #8b949e; text-align: center; padding: 40px; }
+</style>
+</head>
+<body>
+<div id="toolbar">
+  <button id="runBtn" disabled>Run</button>
+  <select id="examples">
+    <option value="">-- Examples --</option>
+  </select>
+  <span id="status">Loading Python runtime...</span>
+</div>
+<div id="editor">
+  <textarea id="code" placeholder="Paste Python code here..."></textarea>
+  <div id="output"><div class="info">Waiting for Python runtime...</div></div>
+</div>
+
+<script src="../assets/pyodide/pyodide.js"></script>
+<script>
+var py = null;
+var ready = false;
+var _defaultCode = `import matplotlib
+matplotlib.use('agg')
+import matplotlib.pyplot as plt
+
+labels = ['A','B','C','D']
+values = [45,12,30,18]
+plt.figure(figsize=(5,4))
+plt.bar(labels, values, color=['#F85149','#3FB950','#58A6FF','#F0C929'])
+for i,v in enumerate(values):
+    plt.text(i, v+1, str(v), ha='center')
+plt.title('Bar Chart')
+plt.tight_layout()`;
+
+var examples = [
+  ['Bar Chart', `import matplotlib
+matplotlib.use('agg')
+import matplotlib.pyplot as plt
+
+labels = ['A','B','C','D']
+values = [45,12,30,18]
+plt.figure(figsize=(5,4))
+plt.bar(labels, values, color=['#F85149','#3FB950','#58A6FF','#F0C929'])
+for i,v in enumerate(values):
+    plt.text(i, v+1, str(v), ha='center')
+plt.title('Bar Chart')
+plt.tight_layout()`],
+  ['Line Chart', `import matplotlib
+matplotlib.use('agg')
+import matplotlib.pyplot as plt
+
+x = [1,2,3,4,5]
+y = [2,5,3,7,4]
+plt.figure(figsize=(5,3))
+plt.plot(x,y,marker='o',color='#58A6FF',linewidth=2)
+plt.title('Line Chart')
+plt.xlabel('X'); plt.ylabel('Y')
+plt.tight_layout()`],
+  ['SR Trigger Circuit', `import matplotlib.pyplot as plt
+import matplotlib.patches as patches
+
+fig, ax = plt.subplots(figsize=(8,5), dpi=120)
+ax.set_xlim(0,8); ax.set_ylim(0,5); ax.axis('off')
+
+# NAND gates
+g1 = patches.Rectangle((1.5,3.5), 1.5, 1, fc='white', ec='black', lw=1.5)
+g2 = patches.Rectangle((5,3.5), 1.5, 1, fc='white', ec='black', lw=1.5)
+ax.add_patch(g1); ax.add_patch(g2)
+ax.text(2.25,4.15,'NAND 1',ha='center',fontsize=10)
+ax.text(5.75,4.15,'NAND 2',ha='center',fontsize=10)
+
+# Inputs
+ax.text(1,4.2,'S',ha='center',fontsize=12,color='red')
+ax.text(7.2,4.2,'R',ha='center',fontsize=12,color='red')
+ax.annotate('',xy=(1.5,4.2),xytext=(1.3,4.2),arrowprops=dict(arrowstyle='->',color='gray'))
+ax.annotate('',xy=(6.5,4.2),xytext=(6.8,4.2),arrowprops=dict(arrowstyle='->',color='gray'))
+
+# Outputs
+ax.text(2.25,2.8,'Q',ha='center',fontsize=12,color='green')
+ax.text(5.75,2.8,'Q bar',ha='center',fontsize=12,color='green')
+ax.annotate('',xy=(2.25,3.2),xytext=(2.25,3.5),arrowprops=dict(arrowstyle='->',color='green'))
+ax.annotate('',xy=(5.75,3.2),xytext=(5.75,3.5),arrowprops=dict(arrowstyle='->',color='green'))
+
+# Cross-coupling feedback
+ax.annotate('',xy=(5,4.0),xytext=(3,4.0),arrowprops=dict(arrowstyle='->',color='purple',lw=1.5))
+ax.annotate('',xy=(3,3.7),xytext=(5,3.7),arrowprops=dict(arrowstyle='->',color='purple',lw=1.5))
+
+plt.tight_layout()`],
+  ['Multi-figure', `import matplotlib
+matplotlib.use('agg')
+import matplotlib.pyplot as plt
+
+# Figure 1: Bar
+plt.figure(figsize=(4,3))
+plt.bar(['A','B','C'], [10,20,15])
+plt.title('Chart 1')
+
+# Figure 2: Pie
+plt.figure(figsize=(3,3))
+plt.pie([30,25,20], labels=['X','Y','Z'], autopct='%1.0f%%')
+plt.title('Chart 2')`]
+];
+
+// Init
+var sel = document.getElementById('examples');
+examples.forEach(function(e, i) {
+  var opt = document.createElement('option');
+  opt.value = i;
+  opt.textContent = e[0];
+  sel.appendChild(opt);
+});
+sel.addEventListener('change', function() {
+  var i = parseInt(this.value);
+  if (i >= 0) {
+    document.getElementById('code').value = examples[i][1];
+  }
+});
+
+async function init() {
+  try {
+    py = await loadPyodide({ indexURL: '../assets/pyodide/' });
+    await py.loadPackage('matplotlib');
+    await py.runPython("import matplotlib\nmatplotlib.use('agg')");
+    ready = true;
+    document.getElementById('status').textContent = 'Python ready.';
+    document.getElementById('runBtn').disabled = false;
+    document.getElementById('runBtn').textContent = 'Run';
+    document.getElementById('code').value = _defaultCode;
+  } catch(e) {
+    document.getElementById('status').textContent = 'Error: ' + e.message;
+    document.getElementById('output').innerHTML = '<div class="error">Failed to load Python: ' + e.message + '</div>';
+  }
+}
+
+async function runCode() {
+  if (!ready) return;
+  var btn = document.getElementById('runBtn');
+  btn.disabled = true; btn.textContent = 'Running...';
+  var out = document.getElementById('output');
+  out.innerHTML = '';
+
+  try {
+    var code = document.getElementById('code').value;
+    await py.runPythonAsync(code);
+    // Auto-capture all figures
+    await py.runPythonAsync(`
+import io, base64
+import matplotlib.pyplot as plt
+__results = []
+for num in plt.get_fignums():
+    fig = plt.figure(num)
+    buf = io.BytesIO()
+    fig.savefig(buf, format='png', dpi=120, bbox_inches='tight')
+    buf.seek(0)
+    __results.append(base64.b64encode(buf.read()).decode('utf-8'))
+    buf.close()
+plt.close('all')
+`);
+    var results = py.globals.get('__results');
+    if (results && results.toJs) results = results.toJs();
+    if (!results || results.length === 0) {
+      out.innerHTML = '<div class="info">Code ran, but no figures were generated. Check your code.</div>';
+    } else {
+      var html = '';
+      for (var i = 0; i < results.length; i++) {
+        html += '<div style="background:white;border-radius:6px;margin-bottom:8px;overflow:hidden"><img src="data:image/png;base64,' + results[i] + '"></div>';
+      }
+      out.innerHTML = html;
+    }
+  } catch(e) {
+    out.innerHTML = '<div class="error">Error: ' + (e.message || String(e)) + '</div>';
+  }
+  btn.disabled = false; btn.textContent = 'Run';
+}
+
+document.getElementById('runBtn').addEventListener('click', runCode);
+init();
+</script>
+</body>
+</html>

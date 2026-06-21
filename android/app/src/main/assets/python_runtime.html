@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{margin:0;padding:10px;background:#0d1117;color:#c9d1d9;font:13px monospace;}
+#status{text-align:center;padding:20px;color:#8b949e;}</style>
+</head><body>
+<div id="status">Loading Python...</div>
+<script>
+var py = null;
+var _ready = false;
+var _lastProgress = 0;
+
+function _post(msg) {
+  try { FlutterBridge.postMessage(msg); } catch(e) {}
+}
+
+function _progress(pct, stage) {
+  if (pct <= _lastProgress && pct < 100) return;
+  _lastProgress = pct;
+  _post('PROGRESS:' + pct + ':' + stage);
+}
+
+function _classifyError(e) {
+  var msg = (e.message || String(e)).toLowerCase();
+  if (msg.indexOf('wasm') !== -1 || msg.indexOf('webassembly') !== -1) return {code:'ERR-006', cat:'wasm'};
+  if (msg.indexOf('fetch') !== -1) return {code:'ERR-007', cat:'fetch'};
+  if (msg.indexOf('memory') !== -1 || msg.indexOf('oom') !== -1) return {code:'ERR-010', cat:'memory'};
+  if (msg.indexOf('package') !== -1 || msg.indexOf('matplotlib') !== -1) return {code:'ERR-009', cat:'package'};
+  if (msg.indexOf('pyodide') !== -1) return {code:'ERR-011', cat:'runtime'};
+  return {code:'ERR-099', cat:'unknown'};
+}
+
+// 从 URL 加载脚本
+function loadScriptFromUrl(url) {
+  return new Promise(function(resolve, reject) {
+    var script = document.createElement('script');
+    script.src = url;
+    script.onload = resolve;
+    script.onerror = function() { reject(new Error('Failed to load: ' + url)); };
+    document.body.appendChild(script);
+  });
+}
+
+var _smoothTimer = null;
+function _startSmoothTimer(from, to, label) {
+  clearInterval(_smoothTimer);
+  _smoothTimer = setInterval(function() {
+    if (_lastProgress < to - 1) { _lastProgress++; _post('PROGRESS:' + _lastProgress + ':' + label); }
+    else { clearInterval(_smoothTimer); }
+  }, 1500);
+}
+
+// WebAssembly 观察器
+(function(){
+  var origInstantiate = WebAssembly.instantiate;
+  WebAssembly.instantiate = function(source, importObject) {
+    _progress(40, 'Compiling WebAssembly module');
+    var result = origInstantiate.call(WebAssembly, source, importObject);
+    if (result && result.then) {
+      return result.then(function(r) {
+        _progress(55, 'WebAssembly compiled, initializing Python');
+        return r;
+      });
+    }
+    _progress(55, 'WebAssembly compiled, initializing Python');
+    return result;
+  };
+  if (WebAssembly.instantiateStreaming) {
+    var origStreaming = WebAssembly.instantiateStreaming;
+    WebAssembly.instantiateStreaming = function(source, importObject) {
+      _progress(40, 'Compiling WebAssembly module (streaming)');
+      if (source && source.then) {
+        return source.then(function(resp) {
+          return resp.arrayBuffer().then(function(buf) {
+            return WebAssembly.instantiate(buf, importObject).then(function(r) {
+              _progress(55, 'WebAssembly compiled, initializing Python');
+              return r;
+            });
+          });
+        });
+      }
+      var result = origStreaming.call(WebAssembly, source, importObject);
+      if (result && result.then) {
+        return result.then(function(r) {
+          _progress(55, 'WebAssembly compiled, initializing Python');
+          return r;
+        });
+      }
+      _progress(55, 'WebAssembly compiled, initializing Python');
+      return result;
+    };
+  }
+})();
+
+// 由 Dart 调用：启动 Pyodide
+window.__startPyodide = async function() {
+  _progress(10, 'Initializing Python kernel');
+
+  var SERVER_URL = 'http://127.0.0.1:8899/';
+  var SERVER_URL_ALT = 'http://127.0.0.1:8900/';
+
+  try {
+    // 测试 HTTP 服务器连接（带超时）
+    _progress(12, 'Testing HTTP server connection');
+    var serverOnline = false;
+    try {
+      var controller = new AbortController();
+      var timeoutId = setTimeout(function() { controller.abort(); }, 5000);
+      var testResp = await fetch(SERVER_URL + 'pyodide/pyodide.js', {method: 'HEAD', signal: controller.signal});
+      clearTimeout(timeoutId);
+      if (testResp.ok) serverOnline = true;
+    } catch(e) {
+      _post('DIAG:primary_port_failed_trying_alternative');
+      try {
+        var controller2 = new AbortController();
+        var timeoutId2 = setTimeout(function() { controller2.abort(); }, 5000);
+        var testResp2 = await fetch(SERVER_URL_ALT + 'pyodide/pyodide.js', {method: 'HEAD', signal: controller2.signal});
+        clearTimeout(timeoutId2);
+        if (testResp2.ok) {
+          serverOnline = true;
+          SERVER_URL = SERVER_URL_ALT;
+          _post('DIAG:using_alternative_port_8900');
+        }
+      } catch(e2) {}
+    }
+
+    if (!serverOnline) {
+      throw new Error('HTTP server not reachable at 127.0.0.1:8899 or 8900. Server may not have started.');
+    }
+    _post('DIAG:server_connected_at_' + SERVER_URL);
+
+    // 从 HTTP 服务器加载 pyodide.js
+    _progress(15, 'Loading pyodide.js from HTTP');
+    _post('DIAG:before_loadPyodideJs');
+    await loadScriptFromUrl(SERVER_URL + 'pyodide/pyodide.js');
+    _post('DIAG:after_loadPyodideJs');
+
+    _progress(20, 'Loading Python kernel (WASM)');
+    _post('DIAG:before_loadPyodide');
+
+    _startSmoothTimer(20, 60, 'Loading Python kernel');
+
+    // indexURL 使用 HTTP，所有内部 fetch/import 都会走 HTTP
+    // stdLibURL 设为 null 跳过 python_stdlib.zip 加载（精简模式）
+    var p = await loadPyodide({
+      indexURL: SERVER_URL + 'pyodide/',
+      stdLibURL: null
+    });
+    _post('DIAG:loadPyodide_resolved');
+
+    py = p;
+    clearInterval(_smoothTimer);
+    _progress(60, 'Python kernel ready, installing packages');
+    _startSmoothTimer(60, 85, 'Installing packages');
+
+    await py.loadPackage("matplotlib");
+    _post('DIAG:loadPackage_resolved');
+
+    // 也尝试加载 tabulate（如果可用）
+    try {
+      await py.loadPackage("tabulate");
+      _post('DIAG:tabulate_loaded');
+    } catch(e) {
+      _post('DIAG:tabulate_not_available_' + (e.message || String(e)));
+    }
+
+    clearInterval(_smoothTimer);
+    _progress(85, 'Packages installed, finalizing setup');
+
+    await py.runPython("import matplotlib\nmatplotlib.use('agg')");
+
+    // 配置中文字体支持（从本地 HTTP 服务器加载字体，不联网）
+    await py.runPython(`
+import matplotlib
+import matplotlib.pyplot as plt
+from matplotlib.font_manager import FontProperties, fontManager
+import os, sys
+
+_cn_font_path = None
+_font_diag = []
+try:
+    _font_diag.append('step1:start')
+    # 从本地 HTTP 服务器获取字体
+    import urllib.request
+    font_url = 'http://127.0.0.1:8899/fonts/simhei.ttf'
+    font_path = '/tmp/cn_font.ttf'
+    urllib.request.urlretrieve(font_url, font_path)
+    _font_diag.append('step2:downloaded')
+    fsize = os.path.getsize(font_path) if os.path.exists(font_path) else 0
+    _font_diag.append('step3:size=' + str(fsize))
+    if fsize > 1000:
+        _cn_font_path = font_path
+        fontManager.addfont(font_path)
+        _font_diag.append('step4:addfont_ok')
+        fp = FontProperties(fname=font_path)
+        font_name = fp.get_name()
+        _font_diag.append('step5:fontname=' + str(font_name))
+        matplotlib.rcParams['font.family'] = font_name
+        matplotlib.rcParams['font.sans-serif'] = [font_name]
+        matplotlib.rcParams['axes.unicode_minus'] = False
+        _font_diag.append('step6:rcparams_set')
+except Exception as e:
+    _font_diag.append('ERROR:' + str(e))
+
+if _cn_font_path is None:
+    matplotlib.rcParams['axes.unicode_minus'] = False
+    _font_diag.append('FALLBACK:no_font')
+`);
+    // 将字体诊断信息发送给 Dart
+    var fontDiag = await py.runPythonAsync(`repr(_font_diag)`);
+    if (fontDiag) _post('FONT_DIAG:' + String(fontDiag));
+    _progress(95, 'Finalizing setup');
+
+    _ready = true;
+    _progress(100, 'Ready');
+    _post('READY');
+  } catch(e) {
+    clearInterval(_smoothTimer);
+    var ec = _classifyError(e);
+    var progressAtError = Math.round(_lastProgress);
+    _post('ERR:' + ec.code + ':' + ec.cat + ':[' + progressAtError + '%] ' + (e.message || String(e)));
+  }
+};
+
+// UTF-8 Base64 解码函数
+function b64DecodeUnicode(str) {
+  var bytes = Uint8Array.from(atob(str), function(c) { return c.charCodeAt(0); });
+  return new TextDecoder('utf-8').decode(bytes);
+}
+
+async function exec(code) {
+  if (!_ready || !py) { _post('ERR:ERR-011:runtime:Python not ready'); return; }
+  try {
+    // 每次执行前确保中文字体设置正确，清除缓存
+    await py.runPythonAsync(`
+import matplotlib
+from matplotlib.font_manager import fontManager, FontProperties
+matplotlib.rcParams['axes.unicode_minus'] = False
+if '_cn_font_path' in dir() and _cn_font_path:
+    fp = FontProperties(fname=_cn_font_path)
+    fn = fp.get_name()
+    matplotlib.rcParams['font.family'] = fn
+    matplotlib.rcParams['font.sans-serif'] = [fn] + matplotlib.rcParams.get('font.sans-serif', [])
+else:
+    pass
+`);
+
+    // 字体诊断：检查 matplotlib 实际使用的字体
+    var fontCheck = await py.runPythonAsync(`
+import matplotlib
+_actual_family = matplotlib.rcParams.get('font.family', 'unknown')
+_actual_sans = matplotlib.rcParams.get('font.sans-serif', [])
+_has_font = '_cn_font_path' in dir() and _cn_font_path is not None
+'font_family=' + str(_actual_family) + ',has_font=' + str(_has_font)
+`);
+    if (fontCheck) _post('FONT_CHECK:' + String(fontCheck));
+
+    // 捕获 stdout 和 stderr
+    await py.runPythonAsync(`
+import io, sys, base64
+import matplotlib.pyplot as plt
+
+# 捕获输出
+_old_stdout = sys.stdout
+_old_stderr = sys.stderr
+_stdout_capture = io.StringIO()
+_stderr_capture = io.StringIO()
+sys.stdout = _stdout_capture
+sys.stderr = _stderr_capture
+`);
+
+    await py.runPythonAsync(code);
+
+    // 恢复 stdout/stderr 并获取捕获内容
+    await py.runPythonAsync(`
+sys.stdout = _old_stdout
+sys.stderr = _old_stderr
+captured_stdout = _stdout_capture.getvalue()
+captured_stderr = _stderr_capture.getvalue()
+_stdout_capture.close()
+_stderr_capture.close()
+
+# 获取图片
+_results = []
+for num in plt.get_fignums():
+    fig = plt.figure(num)
+    buf = io.BytesIO()
+    fig.savefig(buf, format='png', dpi=120, bbox_inches='tight')
+    buf.seek(0)
+    _results.append(base64.b64encode(buf.read()).decode('utf-8'))
+    buf.close()
+plt.close('all')
+
+# 组装结果：如果有图片返回图片，否则返回文本
+if _results:
+    result = '\\n'.join(_results)
+elif captured_stderr:
+    result = 'ERR:ERR-099:runtime:' + captured_stderr
+elif captured_stdout:
+    # 纯文本输出，用特殊前缀标识
+    result = 'TEXT_OUTPUT:' + captured_stdout
+else:
+    result = 'ERR:ERR-099:unknown:No output generated'
+`);
+    var r = py.globals.get('result');
+    if (r === undefined || r === null) { _post('ERR:ERR-099:unknown:No output generated'); return; }
+    _post(String(r));
+  } catch(e) {
+    var ec = _classifyError(e);
+    _post('ERR:' + ec.code + ':' + ec.cat + ':' + (e.message || String(e)));
+  }
+}
+
+window.addEventListener('message', function(e) {
+  try { var data = JSON.parse(e.data); if (data.action === 'exec') exec(data.code); } catch(err) {}
+});
+
+window.onerror = function(msg, url, line) { _post('ERR:ERR-099:runtime:' + msg + ' at ' + url + ':' + line); return true; };
+window.onunhandledrejection = function(e) { _post('ERR:ERR-099:runtime:Unhandled: ' + (e.reason || e)); };
+
+_post('DIAG:page_loaded');
+_post('HTML_READY');
+</script>
+</body></html>

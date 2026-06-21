@@ -1,0 +1,49 @@
+========================================
+Dijkstra 最短路径算法测试
+（不依赖 tabulate 库）
+========================================
+
+import heapq
+
+def dijkstra(graph, start):
+    dist = {v: float('inf') for v in graph}
+    path = {v: [] for v in graph}
+    dist[start] = 0
+    path[start] = [start]
+    priority_queue = [(0, start)]
+
+    while priority_queue:
+        current_dist, u = heapq.heappop(priority_queue)
+        if current_dist > dist[u]:
+            continue
+        for v, w in graph[u].items():
+            if current_dist + w < dist[v]:
+                dist[v] = current_dist + w
+                path[v] = path[u] + [v]
+                heapq.heappush(priority_queue, (dist[v], v))
+    return dist, path
+
+# 构建题目中的带权有向图
+graph = {
+    'V1': {'V2': 2, 'V5': 20},
+    'V2': {'V3': 4, 'V5': 10, 'V6': 30},
+    'V3': {'V6': 10},
+    'V4': {},
+    'V5': {'V4': 15},
+    'V6': {'V4': 4, 'V5': 10}
+}
+
+start_vertex = 'V1'
+distances, paths = dijkstra(graph, start_vertex)
+
+# 手动打印表格（替代 tabulate）
+print("=" * 60)
+print(f"{'起点':<10} {'终点':<10} {'Dist值':<10} {'最短路径':<25}")
+print("=" * 60)
+
+for end in ['V2', 'V3', 'V4', 'V5', 'V6']:
+    dist_val = distances[end]
+    path_str = "→".join(paths[end])
+    print(f"{start_vertex:<10} {end:<10} {dist_val:<10} {path_str:<25}")
+
+print("=" * 60)
